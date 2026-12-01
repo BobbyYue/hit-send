@@ -16,6 +16,7 @@ Preserve original intent and facts first. Then optimize recipient comprehension,
 - Do not make casual language formal or template-like.
 - Do not make a short message longer unless missing context or action would otherwise cause another round trip.
 - In the existing send check, compare suspect caveats/explanations with and without the line in supplied shared context. Omit what is already clear and internal correctness reports; keep a concrete change to understanding, judgment, action or required disclosure. Tighten an overstated claim directly instead of appending a disclaimer. No new output field, tool call or review round.
+- Read each paragraph for the same limit expressed twice, even in affirmative wording with no cue. Identify the exact half-clause you can remove and the words that still establish its boundary; reread the join for evidence, conditions and the request. Keep both clauses when they govern different objects, dates, permissions or commitments. Apply this to alternatives too. Fix confirmed repeats in your existing edit; neither a cue count nor an unresolved judgment clears the text. A single clear observation needs only the existing quick check.
 - Keep legitimate disagreement, urgency, emotion, accountability, and boundaries visible.
 - Remove guesses about another person's motives, character, attitude, or competence.
 - Preserve the message's job and stance, not only its topic. An observation, disagreement, refusal, expression of frustration, or record of a past problem must not become an action request unless the source or writer goal asks for action.
@@ -51,6 +52,12 @@ For `reply`:
 - Findings should diagnose a material risk in the proposed communication, not criticize the selected incoming messages.
 
 ## Send check
+
+For an explicitly selected, low-risk original check, first decide whether a
+single acknowledgement or aggregate observation is already clear and appropriate
+for its supplied recipient. Leave an eligible original exactly alone. The
+host performs the exact-copy checks; you cannot issue an acceptance receipt.
+For all other cases use the complete send check below.
 
 Check in this order:
 
@@ -191,4 +198,4 @@ This keeps the request to act and the stated timing while removing blame. A prog
 
 ## Delivery validation
 
-Before delivery follow `SKILL.md` Required Delivery Check with `scripts/validate_response.py --source --review`. The pending review produced by `--prepare-review` must be completed against the actual source and recommendation. Missing review, changed inputs, invented anchors or unresolved problems block checked delivery; `--schema-only` checks structure only. Keep internal evidence out of the user-facing message, do not log message text, and remove temporary text/review files afterward. Preserve the existing JSON shape for callers.
+Before delivery follow `SKILL.md` Required Delivery Check. Finish the selected source-bound review and use the host's real delivery check. Missing review, changed inputs or unresolved problems block checked delivery; `--schema-only` checks structure only. Keep internal evidence out of the user-facing message, do not log message text, and remove temporary text/review files afterward. Preserve the existing JSON shape for callers.

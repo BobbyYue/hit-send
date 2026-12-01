@@ -23,6 +23,11 @@ bound into the native task, the adapter must bind it before generation; never
 omit that input to make an old result pass. Prefer one fresh CLI invocation per
 package; Python hosts may import that package's `host_delivery.run`.
 
+Hit Send can bind a separate `--request` on full review and requires one for
+the [exact-copy check](checked-delivery.md#exact-copy-check). The host chooses
+the eligible mode, supplies source, locked request and review as context, and
+rechecks a fresh native envelope on either path. Neither path sends a message.
+
 The consumer invokes the real verifier in a fresh process, with no shell and
 Python environment/user-site loading disabled. It accepts no supplied success
 envelope. It checks exit status, typed state and method, current context and code

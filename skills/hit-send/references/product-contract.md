@@ -69,3 +69,24 @@
 ## 运行时
 
 桌面助手直接读取 [runtime-prompt.md](runtime-prompt.md) 作为模型策略，避免每次让 Agent 重新加载完整方法论。修改核心行为时，应同步更新 `SKILL.md` 和该运行时文件。
+
+## MACHINE_JSON 字段约束与受控交付（宿主集成专用）
+
+当调用方显式要求 `MACHINE_JSON` 或通过桌面/飞书宿主集成调用时，严格遵循 [scripts/response.schema.json](../scripts/response.schema.json) 与 [checked-delivery.md](checked-delivery.md)：
+
+- `revised_text`：始终为推荐版；当 `decision` 为 `pass` 时必须与原文逐字节一致。
+- `recommended_label`：用简洁策略标签命名推荐版，不包含“推荐”二字。
+- `alternatives`：`pass` 时为空；常规 `polish`/`rewrite` 返回 0 或 1 个实质不同策略的备选版（最多 3 个总版本，`variant_count` 是上限而非配额）；每项含 `label`、`text` 与一句说明取舍的 `rationale`。
+- `summary`：面向接收者的简短判断，不写“已优化/已调整”等过程旁白。
+- `findings`：常规 0–2 条（高风险或换渠道最多 3 条），按影响排序，每项含 `dimension`、`issue`、`suggestion`；无实质方法缺口时为空数组。
+- `channel_advice`：非换渠道场景为空字符串。
+- `reply` 任务：基于选中上下文起草回复，不把原文当草稿改写，不得返回 `pass`。
+
+### 宿主受控校验流程（Checked Delivery）
+
+仅用于 `MACHINE_JSON` / 宿主机集成或用户明确要求严格封存校验时（日常聊天润色直接走零落盘 Lite 模式）：
+
+1. 若原文未修改且满足单一明确确认/单一观察，走 [checked-delivery.md#exact-copy-check](checked-delivery.md#exact-copy-check)。
+2. 其他受控调用：将原文与候选响应写入临时文件，运行 `python3 scripts/validate_response.py RESPONSE.json --source SOURCE.txt --prepare-review REVIEW.json`（宿主传入上下文时附加 `--request REQUEST.json`）。
+3. 参照 [writing-craft.md](writing-craft.md)、[scan-reading.md](scan-reading.md)、[defensive-expression.md](defensive-expression.md) 与 [context-value.md](context-value.md) 完成 `REVIEW.json`。
+4. 运行 `python3 scripts/deliver.py RESPONSE.json --source SOURCE.txt --review REVIEW.json`（宿主适配器走 `scripts/host_delivery.py`，详见 [host-integration.md](host-integration.md)），校验完成后立即清理临时文件且不记录原文日志。

@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import unicodedata
 
-VERSION = 1
+VERSION = 2
 PROFILES = {'functional', 'literary', 'teaching', 'spoken'}
 ZH_SIGNALS = (
     '不能', '不能直接', '不能把', '还不能', '尚不能', '不能推出',
@@ -22,7 +22,7 @@ ZH_SIGNALS = (
 )
 # Keep original offsets and prefer the full cue over nested prefixes at one location.
 PATTERN = re.compile(
-    r'(?:并)?不是[^。！？!?；;\r\n]*?而是|'
+    r'(?:并)?不是[^。！？!?；;\r\n\u2028\u2029]*?而是|'
     + '|'.join(re.escape(term) for term in sorted(ZH_SIGNALS, key=len, reverse=True)) + '|'
     r'\b(?:cannot|can[\x27’]t|does not|do not|is not|are not|not necessarily|'
     r'no evidence|not yet|for reference only|results may vary|no guarantee|'
@@ -41,6 +41,11 @@ GUIDANCE = (
     'Classify attribution as author, source-quote or character-voice. For excess supply exact excess_spans inside the item '
     'or an unmeasured_reason if a reliable span cannot be isolated. Moving text to notes is not a fix. '
     'Whole-text review must explain cumulative repetition, including when independent entry points need the same limit. '
+    'Read each paragraph for repeated limits even with no lexical hits. For a signalled or manually found paragraph, '
+    'anchor each surviving boundary and explain what the recipient loses without it. For a repeated boundary link '
+    'one existing excess issue with the smallest exact removable spans; reread the paragraph after those deletions. '
+    'Keep distinct objects, conditions, evidence, timing, authority and requests. Return real defects to the original '
+    'writer in the existing revision; do not accept pending or report these records to the recipient. '
     'D=0 is the completion target for confirmed problems, not a negative-word quota or industry threshold; '
     'repair excess items and remeasure the actual final text. Keep records private and reuse issue_id across other metrics.'
 )
@@ -55,12 +60,20 @@ def count(text):
 
 
 def meaningful(value):
-    return isinstance(value, str) and bool(value.strip()) and value.strip().lower() not in {'pass', 'ok', 'none', 'n/a', '无', '通过', '已检查'}
+    return (isinstance(value, str) and bool(value.strip()) and value.strip().casefold()
+            not in {'pass', 'ok', 'none', 'n/a', '无', '通过', '已检查', 'pending', 'tbd', '待定', '待确认', '待判断'})
 
 
 def signals(text):
     """Preserve every location, including repeated words; no semantic verdict."""
     return [{'start': m.start(), 'end': m.end(), 'quote': m.group()} for m in PATTERN.finditer(text)]
+
+
+def paragraph_signals(text):
+    """Hard breaks separate message paragraphs; punctuation does not."""
+    for line in re.finditer(r'[^\r\n\u2028\u2029]+', text):
+        yield line.start(), (line.end(), [(line.start() + m.start(), line.start() + m.end())
+                                         for m in PATTERN.finditer(line.group())])
 
 
 def item(text, start, end):
@@ -86,14 +99,89 @@ def template(text, profile='functional'):
         start, end = match.span()
         if any(start <= hit['start'] and hit['end'] <= end for hit in hits):
             items.append(item(text, start, end))
-    return {'version': VERSION, 'text_sha256': sha(text), 'profile': profile,
-            'scope': 'entire-supplied-surface', 'whole_text_review': '', 'items': items}
+    record = {'version': VERSION, 'text_sha256': sha(text), 'profile': profile,
+              'scope': 'entire-supplied-surface', 'whole_text_review': '', 'items': items}
+    clustered = [{'start': start, 'status': 'pending', 'boundaries': []}
+                 for start, (_, hits) in paragraph_signals(text) if len(hits) >= 2]
+    if clustered:
+        record['paragraph_limits'] = clustered
+    return record
 
 
 def span_ok(span, text):
     return (isinstance(span, dict) and type(span.get('start')) is int and type(span.get('end')) is int
             and 0 <= span['start'] < span['end'] <= len(text)
             and span.get('quote') == text[span['start']:span['end']] and bool(span['quote'].strip()))
+
+
+def check_paragraph_limits(record, text, items, final):
+    paragraphs = dict(paragraph_signals(text))
+    required = {start for start, (_, hits) in paragraphs.items() if len(hits) >= 2}
+    rows = record.get('paragraph_limits', [])
+    if not isinstance(rows, list):
+        return ['paragraph_limits must be an array']
+    # Refer to the existing excess issue: do not count a paragraph as another defect.
+    issues = {e['issue_id']: e for e in items if isinstance(e, dict)
+              and isinstance(e.get('issue_id'), str) and e.get('classification') == 'excess'}
+    errors, seen, linked = [], set(), set()
+    for row in rows:
+        start = row.get('start') if isinstance(row, dict) else None
+        if type(start) is not int or start not in paragraphs or start in seen:
+            errors.append('paragraph_limits unknown or duplicate paragraph')
+            continue
+        seen.add(start)
+        end, hits = paragraphs[start]
+        if row.get('status') == 'pending':
+            if final:
+                errors.append('paragraph_limits unresolved pending')
+            continue
+        if row.get('status') != 'reviewed' or not isinstance(row.get('boundaries'), list):
+            errors.append('paragraph_limits missing paragraph judgment')
+            continue
+        anchors, losses = [], set()
+        for boundary in row['boundaries']:
+            if not isinstance(boundary, dict):
+                errors.append('paragraph_limits invalid boundary')
+                continue
+            anchors.append(boundary.get('kept'))
+            loss = boundary.get('loss')
+            if not meaningful(loss) or loss.strip() in losses:
+                errors.append('paragraph_limits explain each distinct loss to the recipient')
+            else:
+                losses.add(loss.strip())
+            if 'repeat_issue' in boundary:
+                identity = boundary['repeat_issue']
+                issue = issues.get(identity) if isinstance(identity, str) else None
+                cuts = issue.get('excess_spans') if issue else None
+                if not isinstance(cuts, list) or not cuts or identity in linked:
+                    errors.append('paragraph_limits repeated limit needs one existing excess issue with exact cuts')
+                else:
+                    linked.add(identity)
+                    anchors.extend(cuts)
+                    if final:
+                        errors.append(f'paragraph_limits original writer must revise linked repeat at paragraph offset {start}')
+        spans = []
+        for anchor in anchors:
+            if not span_ok(anchor, text) or not start <= anchor['start'] < anchor['end'] <= end:
+                errors.append('paragraph_limits evidence outside its paragraph or not exact')
+                continue
+            a, b = anchor['start'], anchor['end']
+            if not any(char.isalnum() for char in text[a:b]):
+                errors.append('paragraph_limits evidence needs words, not punctuation')
+            # A standalone utterance can be meaningful; a cue clipped from a
+            # longer clause (including English words separated by spaces) is not.
+            left, right = text[start:a].rstrip(), text[b:end].lstrip()
+            if (a, b) in hits and (left[-1:].isalnum() or right[:1].isalnum()):
+                errors.append('paragraph_limits quote the clause, not only its cue')
+            spans.append((a, b))
+        spans.sort()
+        if len(spans) < 2 or any(b > c for (_, b), (c, _) in zip(spans, spans[1:])):
+            errors.append('paragraph_limits need separate, nonoverlapping evidence')
+        if any(not any(a <= h and k <= b for a, b in spans) for h, k in hits):
+            errors.append('paragraph_limits uncovered signal in reviewed paragraph')
+    if required - seen:
+        errors.append('paragraph_limits signalled paragraph lacks comparison')
+    return errors
 
 
 def validate(record, text, profile=None, final=True):
@@ -152,6 +240,7 @@ def validate(record, text, profile=None, final=True):
     for hit in signals(text):
         if not any(start <= hit['start'] and hit['end'] <= end for start, end in ranges):
             errors.append('defensive_expression detected location lacks review')
+    errors.extend(check_paragraph_limits(record, text, items, final))
     return errors
 
 
@@ -163,6 +252,7 @@ def summary(record, text, profile=None):
     entries = record['items']
     excess = [e for e in entries if e['classification'] == 'excess']
     pending = sum(e['classification'] == 'pending' for e in entries)
+    pending_paragraphs = sum(row['status'] == 'pending' for row in record.get('paragraph_limits', []))
     ranges = sorted((s['start'], s['end']) for e in excess for s in e['excess_spans'])
     union = []
     for start, end in ranges:
@@ -171,15 +261,16 @@ def summary(record, text, profile=None):
         else:
             union.append([start, end])
     denominator = count(text)
-    measurable = all(e['excess_spans'] for e in excess) and not pending
+    unresolved = pending or pending_paragraphs
+    measurable = all(e['excess_spans'] for e in excess) and not unresolved
     numerator = sum(count(text[start:end]) for start, end in union) if measurable else None
-    return {'status': 'pending' if pending else 'reviewed', 'scope': record['scope'],
+    return {'status': 'pending' if unresolved else 'reviewed', 'scope': record['scope'],
             'text_sha256': sha(text), 'C': len(entries), 'D': len(excess),
             'retained': len(entries) - len(excess) - pending, 'pending': pending,
             'excess_characters': numerator, 'visible_characters': denominator,
             'R_percent': numerator * 100 / denominator if numerator is not None and denominator else None,
             'R_status': 'not-applicable' if not denominator else 'measured' if measurable else 'unmeasured',
-            'completion_eligible': not pending and not excess,
+            'pending_paragraphs': pending_paragraphs, 'completion_eligible': not unresolved and not excess,
             'boundary': 'Semantic judgments supplied by reviewer; counts do not establish human benefit or whole-work coverage beyond this supplied surface.'}
 
 
@@ -196,7 +287,8 @@ def result_schema():
     return {'type': 'object', 'required': ['version', 'text_sha256', 'profile', 'scope', 'whole_text_review', 'items'],
             'properties': {'version': {'type': 'integer'}, 'text_sha256': {'type': 'string'},
                 'profile': {'type': 'string'}, 'scope': {'type': 'string'},
-                'whole_text_review': {'type': 'string'}, 'items': {'type': 'array', 'items': {'type': 'object'}}}}
+                'whole_text_review': {'type': 'string'}, 'items': {'type': 'array', 'items': {'type': 'object'}},
+                'paragraph_limits': {'type': 'array', 'items': {'type': 'object'}}}}
 
 
 def main():
@@ -214,8 +306,10 @@ def main():
         return
     record = json.loads(Path(args.review).read_text(encoding='utf-8'))
     errors = validate(record, text, args.profile, final=args.mode == 'check')
-    print(json.dumps({'status': 'blocked' if errors else 'record-checks-satisfied',
-                      'metrics': summary(record, text, args.profile), 'errors': errors}, ensure_ascii=False))
+    metrics = summary(record, text, args.profile)
+    status = ('blocked' if errors else 'pending' if metrics['status'] == 'pending'
+              else 'revision-required' if metrics['D'] else 'record-checks-satisfied')
+    print(json.dumps({'status': status, 'metrics': metrics, 'errors': errors}, ensure_ascii=False))
     if errors:
         raise SystemExit(1)
 

@@ -5,9 +5,10 @@ from __future__ import annotations
 
 import json
 import argparse
+import hashlib
 import sys
 from pathlib import Path
-import reader_value
+import simple_pass
 
 
 DECISIONS = {"pass", "polish", "rewrite", "switch_channel"}
@@ -155,6 +156,7 @@ def validate(payload: object, source: str | None = None) -> list[str]:
 
 
 def validate_delivery(payload, source, review, binding):
+    import reader_value
     errors = validate(payload, source)
     if errors:
         return errors
@@ -170,22 +172,40 @@ def validate_delivery(payload, source, review, binding):
     return errors
 
 
+def input_binding(*inputs):
+    parts = [hashlib.sha256(raw).hexdigest() for raw in inputs]
+    return hashlib.sha256(":".join(parts).encode()).hexdigest()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Validate response structure or source-bound send readiness.")
     parser.add_argument("response", type=Path)
     parser.add_argument("--source", type=Path)
     parser.add_argument("--review", type=Path)
     parser.add_argument("--schema-only", action="store_true")
-    parser.add_argument("--prepare-review", type=Path)
+    parser.add_argument("--request", type=Path, help="Host's current task and recipient context")
+    prepare = parser.add_mutually_exclusive_group()
+    prepare.add_argument("--prepare-review", type=Path)
+    prepare.add_argument("--prepare-simple-review", type=Path)
     args = parser.parse_args()
     path = args.response
-    payload = json.loads(path.read_text(encoding="utf-8"))
+    raw = path.read_bytes()
+    payload = simple_pass.load(raw)
     if not args.schema_only and not args.source:
         parser.error("final delivery requires --source and --review; use --schema-only for structure checks")
-    source = args.source.read_text(encoding="utf-8") if args.source else None
-    import hashlib
-    binding = hashlib.sha256((reader_value.sha256(path) + ":" + (reader_value.sha256(args.source) if args.source else "")).encode()).hexdigest()
+    source_bytes = args.source.read_bytes() if args.source else b""
+    source = source_bytes.decode("utf-8") if args.source else None
+    request = [args.request.read_bytes()] if args.request else []
+    binding = input_binding(raw, source_bytes, *request)
+    if args.prepare_simple_review:
+        if not (request and source is not None and simple_pass.eligible(payload, source, simple_pass.load(request[0]))):
+            parser.error("Not eligible for exact-copy review; use the full review")
+        with args.prepare_simple_review.open("x", encoding="utf-8") as handle:
+            json.dump(simple_pass.template(binding), handle)
+        print("PENDING: check fact/intent and privacy/authority in current context")
+        return 0
     if args.prepare_review:
+        import reader_value
         template = reader_value.template(("expression", "selection", "meaning"), binding, payload['revised_text'], source or '')
         template["variants"] = [reader_value.template(("expression", "selection", "meaning"), binding, item['text'], source or '') for item in payload.get("alternatives", [])]
         args.prepare_review.write_text(json.dumps(template, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
